@@ -227,3 +227,97 @@ def test_zero_orientation_weights_recovers_hiphop():
     orient_out = orient(features, pair_first, pair_second, pair_dist, pair_coord, orientations)
     for f_plain, f_orient in zip(plain_out, orient_out, strict=True):
         assert torch.allclose(f_plain, f_orient)
+
+
+def test_frame_projections():
+    torch.manual_seed(0)
+    params = {**NETWORK_PARAMS, "n_interaction_layers": 1, "n_atom_layers": 0, "resnet": False}
+    network = HipHopnnOrientModule(**params, frame_projections=True).to(torch.float64)
+    layer = network.interaction_layers[0]
+    assert layer.orient_weights.shape[0] == 15
+    features, pair_first, pair_second, pair_dist, pair_coord = example_pairs(network.nf_in)
+    orientations = random_rotations(len(features))
+
+    # Channels 10-12 are R_i^T rhat_ij, channels 13-15 are R_j^T rhat_ij.
+    rhat = pair_coord / pair_dist.unsqueeze(1)
+    tensors = torch.cat(network.tensor_extractor(rhat)[: network.l_max + 1], dim=-1)
+    sense = layer.sensitivity(pair_dist)
+    for channel in range(10, 16):
+        with torch.no_grad():
+            layer.int_weights.zero_()
+            layer.orient_weights.zero_()
+            layer.orient_weights[channel - 1].normal_()
+        out = network(features, pair_first, pair_second, pair_dist, pair_coord, orientations)[1]
+
+        expected = torch.zeros(len(features), tensors.shape[1], layer.nf_out, dtype=features.dtype)
+        for p, (i, j) in enumerate(zip(pair_first.tolist(), pair_second.tolist())):
+            frame = orientations[i] if channel < 13 else orientations[j]
+            projection = frame[:, (channel - 10) % 3] @ rhat[p]
+            kernel = projection * torch.einsum("n,nxy->xy", sense[p], layer.orient_weights[channel - 1])
+            expected[i] += tensors[p].unsqueeze(1) * (kernel @ features[j]).unsqueeze(0)
+        expected = network.activation(layer._mix_invariants(expected) + layer.selfint(features))
+        assert torch.allclose(out, expected)
+
+
+FRAME_OPTIONS = [
+    {"frame_projections": True},
+    {"frame_tensors": True},
+    {"frame_projections": True, "frame_tensors": True},
+]
+
+
+@pytest.mark.parametrize("options", FRAME_OPTIONS)
+def test_frame_options_symmetry(options):
+    torch.manual_seed(0)
+    network = HipHopnnOrientModule(**NETWORK_PARAMS, **options).to(torch.float64)
+    features, pair_first, pair_second, pair_dist, pair_coord = example_pairs(network.nf_in)
+    orientations = random_rotations(len(features))
+    rotation = random_rotations()
+
+    def run(coord, orient):
+        return network(features, pair_first, pair_second, pair_dist, coord, orient)[-1]
+
+    base = run(pair_coord, orientations)
+    assert torch.allclose(base, run(pair_coord @ rotation.T, rotation @ orientations), atol=1e-6)
+    # Bond directions now couple to the body axes, so rotating the orientations alone is no longer a symmetry.
+    assert not torch.allclose(base, run(pair_coord, rotation @ orientations))
+
+
+@pytest.mark.parametrize("options", FRAME_OPTIONS)
+def test_frame_options_zero_weights_recovers_hiphop(options):
+    torch.manual_seed(0)
+    plain = HipHopnnModule(**NETWORK_PARAMS).to(torch.float64)
+    orient = HipHopnnOrientModule(**NETWORK_PARAMS, **options).to(torch.float64)
+    orient.load_state_dict(plain.state_dict(), strict=False)
+    with torch.no_grad():
+        for layer in orient.interaction_layers:
+            layer.orient_weights.zero_()
+            if layer.frame_tensors:
+                layer.frame_vec_weights.zero_()
+                layer.frame_quad_weights.zero_()
+
+    features, pair_first, pair_second, pair_dist, pair_coord = example_pairs(plain.nf_in)
+    orientations = random_rotations(len(features))
+    plain_out = plain(features, pair_first, pair_second, pair_dist, pair_coord)
+    orient_out = orient(features, pair_first, pair_second, pair_dist, pair_coord, orientations)
+    for f_plain, f_orient in zip(plain_out, orient_out, strict=True):
+        assert torch.allclose(f_plain, f_orient)
+
+
+def test_frame_tensor_features():
+    # With c_f = w_f and D_f = w_f w_f^T, the frame terms are the l=1 and l=2 tensors of the lab-frame vector R_i w_f.
+    torch.manual_seed(0)
+    network = HipHopnnOrientModule(**NETWORK_PARAMS, frame_tensors=True).to(torch.float64)
+    layer = network.interaction_layers[0]
+    orientations = random_rotations(4)
+    w = torch.randn(layer.nf_out, 3, dtype=torch.float64)
+    with torch.no_grad():
+        layer.frame_vec_weights.copy_(w)
+        layer.frame_quad_weights.copy_(w[:, :, None] * w[:, None, :])
+    n_tensor_comp = 9  # l_max = 2
+    frame_features = layer._frame_tensor_features(orientations, n_tensor_comp)
+
+    lab_vectors = torch.einsum("aij,fj->afi", orientations, w).reshape(-1, 3)
+    s, v, q, _ = network.tensor_extractor(lab_vectors)
+    expected = torch.cat([torch.zeros_like(s), v, q], dim=1).reshape(len(orientations), layer.nf_out, n_tensor_comp)
+    assert torch.allclose(frame_features, expected.transpose(1, 2))
