@@ -173,13 +173,15 @@ class Hipnn(torch.nn.Module):
         else:
             raise TypeError("Invalid sensitivity type:", sensitivity_type)
 
+
+
         interaction_kwargs = {k: kwargs.pop(k) for k in self._interaction_kwargs if k in kwargs}
 
         if len(kwargs) > 0:
             warnings.warn(f"Network initialized with unused {kwargs=}")
 
         # Finally, build the network!
-        for in_size, out_size, middle_size in zip(self.feature_sizes[:-1], self.feature_sizes[1:], self.nf_middle):
+        for in_size, out_size, middle_size in zip(self.feature_sizes[:-1], self.feature_sizes[1:], self.nf_middle, strict=True):
             this_block = torch.nn.ModuleList()
 
             # Add interaction layer

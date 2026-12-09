@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 import torch
@@ -18,6 +20,8 @@ ignore_cusp_warning = pytest.mark.filterwarnings("ignore:.*'cusp_reg' parameter*
 ignore_sensitivity_warning = pytest.mark.filterwarnings("ignore:.*underneath sensitivity range*.")
 ignore_optional_key_warning = pytest.mark.filterwarnings("ignore:.*Optional key not found for possible keys.*")
 ignore_pin_memory_mps_warning = pytest.mark.filterwarnings("ignore:.*pin_memory.*not supported on MPS.*")
+# Origin: test_serialization_registry deliberately leaves a clashing class pair in the global registry.
+ignore_registry_mismatch_warning = pytest.mark.filterwarnings("ignore:Registry round-trip mismatch")
 
 
 @pytest.fixture
@@ -149,6 +153,7 @@ def temporary_directory():
     
     temp_name = "TEST_TMP_DIRECTORY"
     with tempfile.TemporaryDirectory(prefix=temp_name) as tempdir:
-        with hippynn.active_directory(tempdir, create=False):
+        tempdir = os.path.realpath(tempdir)  # match os.getcwd() on macOS, where /var -> /private/var
+        with hippynn.active_directory(tempdir, create=False, chdir=True):
             yield tempdir   # test runs here.
 

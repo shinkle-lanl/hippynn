@@ -1,10 +1,14 @@
 Breaking changes:
 -----------------
 
+- The minimum python version has been increased to 3.14, and the minimum pytorch version to 2.15.
+- ``torch.jit.script`` is no longer used, as it is unsupported in python 3.14. The hidden
+  ``_legacy_jit`` and ``_pytorch_jit`` custom kernel implementations have been removed.
 - ``calculate_min_dists`` signature changed: ``dist_hard_max`` is now the second
   positional argument, and ``species_name``/``positions_name`` are now optional
   keyword arguments that are auto-detected if omitted. ``cell_name`` now also
-  accepts ``True``/``False`` to control auto-detection of periodic boundaries.
+  accepts ``True`` / ``False`` to control auto-detection of periodic boundaries, 
+  and uses ``device_fallback`` if no device is supplied.
 - Alterations to data after loading as a hippynn Database but prior to
   splitting the data (eg. as in the examples ani_aluminum_example\*.py, 
   ani1x_training.py, and \*SNAPExample.py) are be performed using 
@@ -17,9 +21,31 @@ Breaking changes:
   Most old names are still available and backwards compatibility with loading
   previously trained models is still being maintained, although
   you will likely see warnings when loading said models.
+- ``calculate_rdf`` and ``calculate_adf`` in the ``molecular_dynamics`` subpackage
+  now require the ``cells`` argument, since periodic boundary conditions are
+  required. Passing ``cells=None`` raises a ``ValueError``.
+- ``AutoKw`` and ``AutoNoKw`` are merged into ``AutoModule``, and
+  ``definition_helpers`` is renamed to ``parent_expander``. The old names still
+  import from ``hippynn.graphs.nodes.base`` with a deprecation warning.
+- The ``hard_dist_cutoff`` argument of the open-boundary pair indexer is renamed
+  to ``dist_hard_max``, matching the graph nodes. The old keyword is still
+  accepted but does not emit a deprecation warning.
+- ``ValueNode`` moved from ``nodes/base/base.py`` to its own
+  ``nodes/base/value.py``. Import it from ``hippynn.graphs.nodes.base`` as before.
+- ``active_directory`` no longer changes the working directory, unless ``chdir=True`` is passed.
+  Instead, it sets the directory where hippynn writes and reads its own files (checkpoints, logs, plots).
+  Relative dataset paths are therefore no longer affected by ``active_directory`` (#202).
+- ``log_terminal`` only logs output from the current context, not from other threads.
+- ``load_model_from_cwd`` and ``load_checkpoint_from_cwd`` are renamed to ``load_model_from_active_directory``
+  and ``load_checkpoint_from_active_directory``. The old names still work with a deprecation warning.
 
 New Features:
 -------------
+
+- ``active_directory`` can be used as a path, e.g. ``active_directory / "file.pt"``.
+- ``setup_and_train``, ``load_checkpoint``, and ``load_saved_tensors`` take a ``directory`` argument.
+- ``ContextDirectory`` in ``hippynn.tools`` provides context-local directories like ``active_directory``.
+- ``open_if_needed`` and ``infer_filetype`` accept ``os.PathLike`` filenames.
 
 - Added ``hippynn.databases.utils`` with tools to load databases from multiple
   formats (``load_database``), auto-detect relevant keys (``auto_detect_key``:
@@ -44,6 +70,7 @@ New Features:
   AA data to use in training CG model, capability to use a species-pair-specific 
   repulsive potential, extended processing of data from CG MD, and a notebook 
   for visualizing the repulsive potentials. 
+- Added a coarse-graining example for mixtures.
 - Additional examples for pytorch lightning and simple inference
 - Efficient Hessian training using matrix probing techniques.
 - New profiling tool for easily capturing the CPU/GPU efficiency of your experiment.
@@ -54,6 +81,12 @@ New Features:
   orientations (e.g. ellipsoids); HIP-HOP interactions are modulated by the relative
   orientation R_i^T R_j of each pair.
 - Added ``TorqueNode`` for torques on particles with orientations, usable in training losses.
+- Added graph serialization: ``savegraph`` and ``loadgraph`` save and restore a
+  full ``GraphModule`` in pkl, pt, json, or yml format, and warn when the saved
+  protocol version does not match the current one.
+- Added the ``SerializableNode`` mixin, which lets node classes declare the
+  attributes stored in their serialized records. ``InputNode`` and ``AutoModule``
+  use it.
 
 
 
@@ -66,11 +99,14 @@ Improvements:
 - New variant of ``AseDatabase`` named ``AseDatabaseIterable``. Accepts an 
   iterable of ``ase.Atoms`` objects (e.g., the result of ``ase.io.read`` 
   or ``ase.io.iread``).
+- Improve speed of `calculate_rdf` and `calculate_adf` functions.
 
 
 
 Bug Fixes:
 ----------
+- ``LocalChargeEnergy`` used its linear layers for the quadratic term; it now uses ``layers_quad``.
+- ``ChEQNode`` warned about periodic boundaries when none were present, and not when they were.
 - Fixed dtype bug in ``OneHotSpecies`` species indexing.
 - Fixed ``Database`` split-mask comparison (tensor cast, ``.any()`` instead of
   ``.all()``) and a ``torch.sum`` reduction bug when trimming outliers on
@@ -79,6 +115,16 @@ Bug Fixes:
   LangevinDynamics.
 - Fix issue with optional dependencies being required by molecular dynamics subpackage
 - Fix bug in Predictor.add_output
+- Fix ``calculate_rdf`` normalization. RDFs were normalized by the number of pairs
+  inside the cutoff sphere rather than by N_j N_k / V. Species-pair RDFs
+  between different species also double counted pairs.
+- Fix a single ``(3, 3)`` cell being tiled to the wrong shape in ``calculate_rdf``
+  and ``calculate_adf``.
+- Fix ``extract_trajectory_data`` modifying a shared default ``mda_universe_kwargs``
+  between calls, raising an error for files without velocities or forces, and
+  silently ignoring non-orthorhombic cell angles (now a ``ValueError``).
+- Fix pair-list reuse check in ``PairMemory`` to use per-atom displacement.
+- Fix loading of models with old  ``ValueNode`` location with deprecation.
 
 
 0.1.0
